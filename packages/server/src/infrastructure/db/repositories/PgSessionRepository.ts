@@ -130,11 +130,17 @@ export class PgSessionRepository implements SessionRepository {
       .where(eq(documentGroupTimelines.timelineId, timelineId));
 
     for (const { documentGroupId } of groups) {
+      // All sessions in the group are poisoned, not just those whose own timelineId
+      // matches — because every session in the group processes entries from this
+      // timeline via the multi-timeline cursor.
+      // Bump lockVersion so any concurrent updateState using a stale version will
+      // see a null return and abort rather than overwriting the error status.
       await this.db
         .update(documentSessions)
         .set({
           status: 'error',
           errorMessage: `Timeline ${timelineId} was deleted`,
+          lockVersion: sql`lock_version + 1`,
           updatedAt: new Date(),
         })
         .where(eq(documentSessions.documentGroupId, documentGroupId));
