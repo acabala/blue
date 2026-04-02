@@ -40,7 +40,7 @@ export const documentSessions = pgTable('document_sessions', {
   id: uuid('id').defaultRandom().primaryKey(),
   documentGroupId: varchar('document_group_id', { length: 128 }).notNull(),
   channelName: varchar('channel_name', { length: 255 }).notNull(),
-  timelineId: uuid('timeline_id').notNull().references(() => timelines.id),
+  timelineId: uuid('timeline_id').references(() => timelines.id, { onDelete: 'set null' }),
   ownerId: uuid('owner_id').notNull().references(() => users.id),
   sourceDocument: text('source_document').notNull(),
   currentState: jsonb('current_state').notNull(),

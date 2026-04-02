@@ -4,8 +4,8 @@ export interface DocumentSession {
   id: string;
   documentGroupId: string;
   channelName: string;
-  /** The timeline this session's channel references (used for ownership + trigger routing) */
-  timelineId: string;
+  /** The timeline this session's channel references. Nullable: set to null when timeline is deleted. */
+  timelineId: string | null;
   ownerId: string;
   sourceDocument: string;
   currentState: Record<string, unknown>;

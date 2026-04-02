@@ -56,24 +56,32 @@ export class PgTimelineRepository implements TimelineRepository {
 
   /**
    * CRITICAL: Assigns gapless sequence_number atomically.
-   * Locks the parent timeline row (FOR UPDATE) to serialize concurrent inserts,
-   * then computes MAX(sequence_number) + 1. This guarantees no gaps and no
-   * duplicate sequence numbers even under concurrent writes.
+   * Wraps in an explicit transaction so the FOR UPDATE lock is held while we
+   * compute MAX(sequence_number) + 1 in a separate read — ensuring the snapshot
+   * used for the MAX is taken AFTER the lock is acquired (READ COMMITTED
+   * re-reads within the same transaction see all committed data). A single-
+   * statement CTE would take its snapshot before acquiring the lock, causing
+   * duplicate seq numbers under concurrent writes.
    */
   async appendEntry(timelineId: string, entryData: Record<string, unknown>): Promise<TimelineEntry> {
-    const result = await this.db.execute(sql`
-      WITH locked_timeline AS (
-        SELECT id FROM timelines WHERE id = ${timelineId} FOR UPDATE
-      )
-      INSERT INTO timeline_entries (timeline_id, sequence_number, entry_data)
-      SELECT
-        ${timelineId},
-        COALESCE(MAX(te.sequence_number), 0) + 1,
-        ${JSON.stringify(entryData)}::jsonb
-      FROM locked_timeline lt
-      LEFT JOIN timeline_entries te ON te.timeline_id = lt.id
-      RETURNING id, timeline_id, sequence_number, entry_data, blue_id, created_at
-    `);
+    const result = await this.db.transaction(async (tx) => {
+      // Lock the timeline row to serialize concurrent appends
+      await tx.execute(sql`SELECT id FROM timelines WHERE id = ${timelineId} FOR UPDATE`);
+
+      // Now compute the next sequence number against the post-lock snapshot
+      const seqResult = await tx.execute(sql`
+        SELECT COALESCE(MAX(sequence_number), 0) + 1 AS next_seq
+        FROM timeline_entries
+        WHERE timeline_id = ${timelineId}
+      `);
+      const nextSeq = Number((seqResult.rows[0] as { next_seq: string }).next_seq);
+
+      return tx.execute(sql`
+        INSERT INTO timeline_entries (timeline_id, sequence_number, entry_data)
+        VALUES (${timelineId}, ${nextSeq}, ${JSON.stringify(entryData)}::jsonb)
+        RETURNING id, timeline_id, sequence_number, entry_data, blue_id, created_at
+      `);
+    });
 
     const row = result.rows[0] as any;
     return {
