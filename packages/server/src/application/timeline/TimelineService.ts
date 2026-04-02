@@ -2,11 +2,13 @@ import type { TimelineRepository } from '../../domain/timeline/TimelineRepositor
 import type { Timeline } from '../../domain/timeline/Timeline.js';
 import type { TimelineEntry } from '../../domain/timeline/TimelineEntry.js';
 import type { ProcessingService } from '../session/ProcessingService.js';
+import type { SessionRepository } from '../../domain/session/SessionRepository.js';
 
 export class TimelineService {
   constructor(
     private timelineRepo: TimelineRepository,
     private processingService?: ProcessingService,
+    private sessionRepo?: SessionRepository,
   ) {}
 
   async createTimeline(ownerId: string, name: string, description?: string): Promise<Timeline> {
@@ -34,6 +36,10 @@ export class TimelineService {
   async deleteTimeline(id: string, ownerId: string): Promise<boolean> {
     const timeline = await this.timelineRepo.findById(id);
     if (!timeline || timeline.ownerId !== ownerId) return false;
+
+    // Invalidate sessions BEFORE cascade removes document_group_timelines rows
+    await this.sessionRepo?.invalidateSessionsForTimeline(id);
+
     return this.timelineRepo.delete(id);
   }
 
@@ -41,9 +47,9 @@ export class TimelineService {
     const timeline = await this.timelineRepo.findById(timelineId);
     if (!timeline || timeline.ownerId !== ownerId) return null;
     const entry = await this.timelineRepo.appendEntry(timelineId, entryData);
-    // Synchronously process all sessions bound to this timeline.
+    // Fan-out to all sessions in document groups that contain this timeline.
     // Production: replace with SQS FIFO message (MessageGroupId = sessionId).
-    await this.processingService?.processSessionsForTimeline(timelineId);
+    await this.processingService?.processSessionsForDocumentGroups(timelineId);
     return entry;
   }
 

@@ -22,7 +22,7 @@ export function createApp(db: NodePgDatabase): Express {
 
   // Core services
   const processingService = new ProcessingService(db);
-  const timelineService = new TimelineService(timelineRepo, processingService);
+  const timelineService = new TimelineService(timelineRepo, processingService, sessionRepo);
   const sessionService = new SessionService(sessionRepo, timelineRepo);
 
   // Routes
