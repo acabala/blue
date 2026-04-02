@@ -51,7 +51,13 @@ export class SessionService {
       .digest('hex')
       .slice(0, 32);
 
-    // 5. Create one session per channel, log epoch 0 for each
+    // 5. Register all timelines for this document group (idempotent)
+    await this.sessionRepo.createDocumentGroupTimelines(
+      documentGroupId,
+      channels.map((c) => ({ timelineId: c.timelineId, channelName: c.channelName })),
+    );
+
+    // 6. Create one session per channel, log epoch 0 for each
     const sessions: DocumentSession[] = [];
     for (const channel of channels) {
       const { ownerId } = timelineMap.get(channel.timelineId)!;
@@ -64,6 +70,7 @@ export class SessionService {
         sourceDocument: documentYaml,
         currentState: initialState,
         currentEpoch: 0,
+        processedEpochs: {},
         lockVersion: 0,
         status: 'initialized',
         errorMessage: null,
