@@ -1,9 +1,9 @@
-import { eq, asc, and } from 'drizzle-orm';
+import { eq, asc, and, sql } from 'drizzle-orm';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import type { SessionRepository } from '../../../domain/session/SessionRepository.js';
 import type { DocumentSession, SessionStatus } from '../../../domain/session/DocumentSession.js';
 import type { ProcessingLog } from '../../../domain/session/ProcessingLog.js';
-import { documentSessions, sessionProcessingLog } from '../drizzle/schema.js';
+import { documentSessions, sessionProcessingLog, documentGroupTimelines } from '../drizzle/schema.js';
 
 export class PgSessionRepository implements SessionRepository {
   constructor(private db: NodePgDatabase) {}
@@ -19,6 +19,7 @@ export class PgSessionRepository implements SessionRepository {
         sourceDocument: data.sourceDocument,
         currentState: data.currentState,
         currentEpoch: data.currentEpoch,
+        processedEpochs: data.processedEpochs,
         lockVersion: data.lockVersion,
         status: data.status,
         errorMessage: data.errorMessage,
@@ -41,26 +42,21 @@ export class PgSessionRepository implements SessionRepository {
       .select()
       .from(documentSessions)
       .where(eq(documentSessions.documentGroupId, documentGroupId));
-    return rows.map(this.mapSession);
+    return rows.map((r) => this.mapSession(r));
   }
 
   async findByTimelineId(timelineId: string): Promise<DocumentSession[]> {
     const rows = await this.db
       .select()
       .from(documentSessions)
-      .where(
-        and(
-          eq(documentSessions.timelineId, timelineId),
-          // Don't try to process sessions that are already broken
-          // status != 'error' - handled in processing service
-        ),
-      );
-    return rows.map(this.mapSession);
+      .where(eq(documentSessions.timelineId, timelineId));
+    return rows.map((r) => this.mapSession(r));
   }
 
   async updateState(
     id: string,
     currentEpoch: number,
+    processedEpochs: Record<string, number>,
     currentState: Record<string, unknown>,
     status: DocumentSession['status'],
     expectedLockVersion: number,
@@ -70,6 +66,7 @@ export class PgSessionRepository implements SessionRepository {
       .update(documentSessions)
       .set({
         currentEpoch,
+        processedEpochs,
         currentState,
         status,
         lockVersion: expectedLockVersion + 1,
@@ -107,7 +104,41 @@ export class PgSessionRepository implements SessionRepository {
       .from(sessionProcessingLog)
       .where(eq(sessionProcessingLog.sessionId, sessionId))
       .orderBy(asc(sessionProcessingLog.epoch));
-    return rows.map(this.mapLog);
+    return rows.map((r) => this.mapLog(r));
+  }
+
+  async createDocumentGroupTimelines(
+    documentGroupId: string,
+    timelines: { timelineId: string; channelName: string }[],
+  ): Promise<void> {
+    if (timelines.length === 0) return;
+    await this.db
+      .insert(documentGroupTimelines)
+      .values(timelines.map((t) => ({
+        documentGroupId,
+        timelineId: t.timelineId,
+        channelName: t.channelName,
+      })))
+      .onConflictDoNothing();
+  }
+
+  async invalidateSessionsForTimeline(timelineId: string): Promise<void> {
+    // Find affected document groups BEFORE cascade removes the lookup rows
+    const groups = await this.db
+      .selectDistinct({ documentGroupId: documentGroupTimelines.documentGroupId })
+      .from(documentGroupTimelines)
+      .where(eq(documentGroupTimelines.timelineId, timelineId));
+
+    for (const { documentGroupId } of groups) {
+      await this.db
+        .update(documentSessions)
+        .set({
+          status: 'error',
+          errorMessage: `Timeline ${timelineId} was deleted`,
+          updatedAt: new Date(),
+        })
+        .where(eq(documentSessions.documentGroupId, documentGroupId));
+    }
   }
 
   private mapSession(row: typeof documentSessions.$inferSelect): DocumentSession {
@@ -120,6 +151,7 @@ export class PgSessionRepository implements SessionRepository {
       sourceDocument: row.sourceDocument,
       currentState: row.currentState as Record<string, unknown>,
       currentEpoch: row.currentEpoch,
+      processedEpochs: (row.processedEpochs as Record<string, number>) ?? {},
       lockVersion: row.lockVersion,
       status: row.status as SessionStatus,
       errorMessage: row.errorMessage,
