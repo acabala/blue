@@ -2,21 +2,17 @@ export type SessionStatus = 'initialized' | 'processing' | 'idle' | 'error';
 
 export interface DocumentSession {
   id: string;
-  /** Shared across all sessions created from the same Blue Document */
   documentGroupId: string;
-  /** The channel name within the document this session is bound to */
   channelName: string;
-  /** The timeline this session's channel references */
+  /** The timeline this session's channel references (used for ownership + trigger routing) */
   timelineId: string;
-  /** Account that owns the timeline/channel */
   ownerId: string;
-  /** Original Blue Document YAML (immutable) */
   sourceDocument: string;
-  /** Current processed document state as plain JSON */
   currentState: Record<string, unknown>;
-  /** Epoch 0 = initialized, N = processed N timeline entries */
+  /** Step counter: total number of entries processed across all timelines */
   currentEpoch: number;
-  /** Optimistic lock version - incremented on every state update */
+  /** Per-timeline cursor: { timelineId: lastProcessedSequenceNumber } */
+  processedEpochs: Record<string, number>;
   lockVersion: number;
   status: SessionStatus;
   errorMessage: string | null;

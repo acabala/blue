@@ -7,23 +7,25 @@ export interface SessionRepository {
   findByDocumentGroupId(documentGroupId: string): Promise<DocumentSession[]>;
   findByTimelineId(timelineId: string): Promise<DocumentSession[]>;
 
-  /**
-   * Atomically update session state.
-   * MUST use optimistic locking: only updates if lockVersion matches.
-   * Returns null if session not found or version mismatch.
-   */
   updateState(
     id: string,
     currentEpoch: number,
+    processedEpochs: Record<string, number>,
     currentState: Record<string, unknown>,
     status: DocumentSession['status'],
     expectedLockVersion: number,
     errorMessage?: string | null,
   ): Promise<DocumentSession | null>;
 
-  /** Append an entry to the processing audit log */
   appendProcessingLog(log: Omit<ProcessingLog, 'id' | 'processedAt'>): Promise<ProcessingLog>;
-
-  /** Get full processing history for a session, ordered by epoch */
   getProcessingLog(sessionId: string): Promise<ProcessingLog[]>;
+
+  /** Insert document_group_timelines rows for a newly started session group */
+  createDocumentGroupTimelines(
+    documentGroupId: string,
+    timelines: { timelineId: string; channelName: string }[],
+  ): Promise<void>;
+
+  /** Set status=error on all sessions in groups that reference the deleted timeline */
+  invalidateSessionsForTimeline(timelineId: string): Promise<void>;
 }
