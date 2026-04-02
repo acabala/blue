@@ -15,6 +15,7 @@ export const SessionResponseSchema = z.object({
   timelineId: z.string().uuid(),
   ownerId: z.string().uuid(),
   currentEpoch: z.number().int(),
+  processedEpochs: z.record(z.number()),
   status: SessionStatusSchema,
   currentState: z.record(z.unknown()),
   errorMessage: z.string().nullable(),
