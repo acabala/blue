@@ -3,15 +3,15 @@ import type { StartedPostgreSqlContainer } from '@testcontainers/postgresql';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import pg from 'pg';
-import { readFileSync } from 'fs';
+import { readFileSync, readdirSync } from 'fs';
 import { fileURLToPath } from 'url';
 import { join, dirname } from 'path';
 import { users, timelines } from '../../src/infrastructure/db/drizzle/schema.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
-/** Fixed UUID for the single test user (satisfies FK on timelines / sessions) */
 export const TEST_USER_ID = '00000000-0000-0000-0000-000000000099';
+export const TEST_USER_B_ID = '00000000-0000-0000-0000-000000000098';
 
 let container: StartedPostgreSqlContainer;
 let pool: pg.Pool;
@@ -19,27 +19,30 @@ export let db: NodePgDatabase;
 
 export async function setupTestDatabase(): Promise<void> {
   container = await new PostgreSqlContainer('postgres:16-alpine').start();
-
   pool = new pg.Pool({ connectionString: container.getConnectionUri() });
   db = drizzle(pool);
 
-  // Run the migration SQL file — split on drizzle's statement separator
-  const migrationPath = join(
+  // Apply all migration files in order
+  const migrationsDir = join(
     __dirname,
-    '../../src/infrastructure/db/drizzle/migrations/0000_outstanding_fenris.sql',
+    '../../src/infrastructure/db/drizzle/migrations',
   );
-  const migrationSql = readFileSync(migrationPath, 'utf-8');
-  for (const stmt of migrationSql.split('--> statement-breakpoint')) {
-    const trimmed = stmt.trim();
-    if (trimmed) await pool.query(trimmed);
+  const sqlFiles = readdirSync(migrationsDir)
+    .filter((f) => f.endsWith('.sql'))
+    .sort();
+
+  for (const file of sqlFiles) {
+    const migrationSql = readFileSync(join(migrationsDir, file), 'utf-8');
+    for (const stmt of migrationSql.split('--> statement-breakpoint')) {
+      const trimmed = stmt.trim();
+      if (trimmed) await pool.query(trimmed);
+    }
   }
 
-  // Seed one test user — required by FK on timelines and document_sessions
-  await db.insert(users).values({
-    id: TEST_USER_ID,
-    email: 'integration@test.com',
-    passwordHash: 'not-used-in-tests',
-  });
+  await db.insert(users).values([
+    { id: TEST_USER_ID, email: 'user-a@test.com', passwordHash: 'not-used' },
+    { id: TEST_USER_B_ID, email: 'user-b@test.com', passwordHash: 'not-used' },
+  ]);
 }
 
 export async function teardownTestDatabase(): Promise<void> {
@@ -47,18 +50,16 @@ export async function teardownTestDatabase(): Promise<void> {
   await container?.stop();
 }
 
-/** Wipe all data except the seeded user so each test starts clean. */
 export async function cleanTables(): Promise<void> {
   await pool.query(
-    'TRUNCATE session_processing_log, document_sessions, timeline_entries, timelines',
+    'TRUNCATE document_group_timelines, session_processing_log, document_sessions, timeline_entries, timelines',
   );
 }
 
-/** Insert a timeline row and return its id. */
-export async function createTimeline(name = 'Test Timeline'): Promise<string> {
+export async function createTimeline(name = 'Test Timeline', ownerId = TEST_USER_ID): Promise<string> {
   const [row] = await db
     .insert(timelines)
-    .values({ ownerId: TEST_USER_ID, name })
+    .values({ ownerId, name })
     .returning({ id: timelines.id });
   return row.id;
 }

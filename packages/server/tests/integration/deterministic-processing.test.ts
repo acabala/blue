@@ -36,9 +36,9 @@ function buildServices() {
   const timelineRepo = new PgTimelineRepository(db);
   const sessionRepo = new PgSessionRepository(db);
   const processingService = new ProcessingService(db);
-  const timelineService = new TimelineService(timelineRepo, processingService);
+  const timelineService = new TimelineService(timelineRepo, processingService, sessionRepo);
   const sessionService = new SessionService(sessionRepo, timelineRepo);
-  return { timelineService, sessionService, processingService, timelineRepo };
+  return { timelineService, sessionService, processingService, timelineRepo, sessionRepo };
 }
 
 // ─── lifecycle ────────────────────────────────────────────────────────────────
