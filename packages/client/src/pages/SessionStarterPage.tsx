@@ -69,7 +69,12 @@ export default function SessionStarterPage() {
               group: {result.documentGroupId}
             </p>
           </div>
-
+          <Link
+            to={`/sessions/group/${result.documentGroupId}`}
+            className="inline-block px-4 py-2 bg-blue-600 text-white rounded hover:bg-blue-700 text-sm"
+          >
+            View all sessions →
+          </Link>
           <div className="space-y-2">
             {result.sessions.map((s) => (
               <Link
@@ -85,7 +90,7 @@ export default function SessionStarterPage() {
                     <p className="text-xs text-gray-500 mt-0.5 font-mono">{s.id}</p>
                   </div>
                   <span className="text-xs px-2 py-0.5 rounded bg-gray-100 text-gray-600">
-                    epoch {s.currentEpoch}
+                    step {s.currentEpoch}
                   </span>
                 </div>
               </Link>

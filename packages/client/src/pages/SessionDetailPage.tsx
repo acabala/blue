@@ -1,6 +1,7 @@
 import { useParams, Link } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { api } from '../lib/api.js';
+import { useSessionUpdates } from '../lib/socket.js';
 
 const STATUS_COLORS: Record<string, string> = {
   initialized: 'bg-gray-100 text-gray-700',
@@ -17,8 +18,11 @@ export default function SessionDetailPage() {
     queryKey: ['session', id],
     queryFn: () => api.sessions.get(id!),
     enabled: !!id,
-    refetchInterval: 3000,
+    // No refetchInterval — WebSocket handles live updates
   });
+
+  // Subscribe to real-time updates for this session's document group
+  useSessionUpdates(session?.documentGroupId);
 
   const process = useMutation({
     mutationFn: () => api.sessions.process(id!),
@@ -32,7 +36,7 @@ export default function SessionDetailPage() {
   return (
     <div className="space-y-6">
       <div className="flex items-center gap-3">
-        <Link to="/" className="text-sm text-gray-500 hover:text-gray-900">← Timelines</Link>
+        <Link to={`/sessions/group/${session.documentGroupId}`} className="text-sm text-gray-500 hover:text-gray-900">← Group</Link>
         <span className="text-gray-300">/</span>
         <h1 className="text-2xl font-semibold text-gray-900">Session</h1>
       </div>
@@ -45,25 +49,29 @@ export default function SessionDetailPage() {
               <span className="text-sm font-medium text-gray-700">Channel:</span>
               <code className="text-sm text-blue-700">{session.channelName}</code>
             </div>
-            <div className="flex items-center gap-2">
-              <span className="text-sm font-medium text-gray-700">Timeline:</span>
-              <Link
-                to={`/timelines/${session.timelineId}`}
-                className="text-sm font-mono text-blue-600 hover:underline"
-              >
-                {session.timelineId.slice(0, 8)}…
-              </Link>
-            </div>
+            {session.timelineId && (
+              <div className="flex items-center gap-2">
+                <span className="text-sm font-medium text-gray-700">Timeline:</span>
+                <Link
+                  to={`/timelines/${session.timelineId}`}
+                  className="text-sm font-mono text-blue-600 hover:underline"
+                >
+                  {session.timelineId.slice(0, 8)}…
+                </Link>
+              </div>
+            )}
             <div className="flex items-center gap-2">
               <span className="text-sm font-medium text-gray-700">Group:</span>
-              <code className="text-xs text-gray-500">{session.documentGroupId}</code>
+              <Link to={`/sessions/group/${session.documentGroupId}`} className="text-xs text-blue-500 hover:underline font-mono">
+                {session.documentGroupId}
+              </Link>
             </div>
           </div>
           <div className="flex items-center gap-3">
             <span className={`text-xs px-2 py-0.5 rounded font-medium ${STATUS_COLORS[session.status] ?? 'bg-gray-100 text-gray-700'}`}>
               {session.status}
             </span>
-            <span className="text-sm font-mono text-gray-700">epoch {session.currentEpoch}</span>
+            <span className="text-sm font-mono text-gray-700">step {session.currentEpoch}</span>
             <button
               onClick={() => process.mutate()}
               disabled={process.isPending}
@@ -99,7 +107,7 @@ export default function SessionDetailPage() {
               <summary className="flex items-center justify-between px-4 py-3 cursor-pointer list-none hover:bg-gray-50">
                 <div className="flex items-center gap-3">
                   <span className="text-xs font-semibold text-blue-700 bg-blue-50 px-2 py-0.5 rounded">
-                    epoch {log.epoch}
+                    step {log.epoch}
                   </span>
                   {log.epoch === 0 ? (
                     <span className="text-sm text-gray-500 italic">initialization</span>

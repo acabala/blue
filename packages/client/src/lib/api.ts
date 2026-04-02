@@ -1,20 +1,18 @@
+import { getActiveAccount } from './auth.js';
+
 const API_BASE = '/api';
 
-// Since auth is stubbed, we send X-User-Id with a fixed dev user.
-// The server falls back to this same ID if the header is missing.
-const DEV_USER_ID = '00000000-0000-0000-0000-000000000001';
+export async function apiFetch<T>(path: string, options: RequestInit = {}): Promise<T> {
+  const account = getActiveAccount();
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    ...(options.headers as Record<string, string> | undefined),
+  };
+  if (account) headers['Authorization'] = `Bearer ${account.token}`;
 
-export async function apiFetch<T>(
-  path: string,
-  options: RequestInit = {},
-): Promise<T> {
   const res = await fetch(`${API_BASE}${path}`, {
     ...options,
-    headers: {
-      'Content-Type': 'application/json',
-      'X-User-Id': DEV_USER_ID,
-      ...options.headers,
-    },
+    headers,
   });
 
   if (!res.ok) {
@@ -26,7 +24,7 @@ export async function apiFetch<T>(
   return res.json();
 }
 
-// ── Types ────────────────────────────────────────────────────────────────────
+// ── Types ──────────────────────────────────────────────────────────────────────
 
 export interface Timeline {
   id: string;
@@ -49,9 +47,10 @@ export interface Session {
   id: string;
   documentGroupId: string;
   channelName: string;
-  timelineId: string;
+  timelineId: string | null;
   ownerId: string;
   currentEpoch: number;
+  processedEpochs: Record<string, number>;
   status: 'initialized' | 'processing' | 'idle' | 'error';
   currentState: Record<string, unknown>;
   errorMessage: string | null;
@@ -79,31 +78,25 @@ export interface StartSessionResult {
   sessions: Session[];
 }
 
-// ── API calls ────────────────────────────────────────────────────────────────
+// ── API calls ─────────────────────────────────────────────────────────────────
 
 export const api = {
   timelines: {
     list: () => apiFetch<Timeline[]>('/timelines'),
     create: (name: string, description?: string) =>
-      apiFetch<Timeline>('/timelines', {
-        method: 'POST',
-        body: JSON.stringify({ name, description }),
-      }),
+      apiFetch<Timeline>('/timelines', { method: 'POST', body: JSON.stringify({ name, description }) }),
     get: (id: string) => apiFetch<Timeline>(`/timelines/${id}`),
+    delete: (id: string) => apiFetch<void>(`/timelines/${id}`, { method: 'DELETE' }),
   },
-
   entries: {
-    list: (timelineId: string) =>
-      apiFetch<TimelineEntry[]>(`/timelines/${timelineId}/entries`),
-    sessions: (timelineId: string) =>
-      apiFetch<Session[]>(`/timelines/${timelineId}/sessions`),
+    list: (timelineId: string) => apiFetch<TimelineEntry[]>(`/timelines/${timelineId}/entries`),
+    sessions: (timelineId: string) => apiFetch<Session[]>(`/timelines/${timelineId}/sessions`),
     add: (timelineId: string, entryYaml: string) =>
       apiFetch<TimelineEntry>(`/timelines/${timelineId}/entries`, {
         method: 'POST',
         body: JSON.stringify({ entryYaml }),
       }),
   },
-
   sessions: {
     start: (documentYaml: string) =>
       apiFetch<StartSessionResult>('/sessions/start', {
@@ -111,6 +104,7 @@ export const api = {
         body: JSON.stringify({ documentYaml }),
       }),
     get: (id: string) => apiFetch<SessionDetail>(`/sessions/${id}`),
+    group: (groupId: string) => apiFetch<Session[]>(`/sessions/group/${groupId}`),
     process: (id: string) =>
       apiFetch<SessionDetail>(`/sessions/${id}/process`, { method: 'POST' }),
   },
