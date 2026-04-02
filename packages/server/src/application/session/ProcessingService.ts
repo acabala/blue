@@ -31,6 +31,7 @@ export class ProcessingService {
     let sessionUpdate: SessionUpdatedPayload | null = null;
     const logEntries: SessionLogEntryPayload[] = [];
 
+    try {
     await this.db.transaction(async (tx) => {
       // PILLAR 2: Exclusive lock on session row
       const sessionRows = await tx.execute(sql`
@@ -141,6 +142,18 @@ export class ProcessingService {
 
       sessionUpdate = { sessionId, status: 'idle', step: epoch, currentState: finalState };
     });
+    } catch (err) {
+      // If processing fails, mark session as errored so it won't be retried indefinitely
+      await this.db
+        .update(documentSessions)
+        .set({
+          status: 'error',
+          errorMessage: err instanceof Error ? err.message : String(err),
+          updatedAt: new Date(),
+        })
+        .where(eq(documentSessions.id, sessionId));
+      return;
+    }
 
     // Emit after transaction commits — never on partial state
     if (this.socketServer && documentGroupId && sessionUpdate) {
@@ -175,7 +188,11 @@ export class ProcessingService {
         );
 
       for (const { id } of sessions) {
-        await this.processSession(id);
+        try {
+          await this.processSession(id);
+        } catch {
+          // One session failing must not block others in the same document group
+        }
       }
     }
   }
