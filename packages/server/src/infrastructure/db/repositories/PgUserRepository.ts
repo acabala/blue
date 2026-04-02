@@ -21,6 +21,7 @@ export class PgUserRepository implements UserRepository {
       .insert(users)
       .values({ email: data.email, passwordHash: data.passwordHash })
       .returning();
+    if (!row) throw new Error('User insert returned no row');
     return this.map(row);
   }
 
