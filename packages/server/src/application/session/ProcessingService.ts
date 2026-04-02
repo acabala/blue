@@ -143,7 +143,9 @@ export class ProcessingService {
       sessionUpdate = { sessionId, status: 'idle', step: epoch, currentState: finalState };
     });
     } catch (err) {
-      // If processing fails, mark session as errored so it won't be retried indefinitely
+      // Mark as error only if not already successfully committed to 'idle' by a concurrent call.
+      // Conditional update prevents the catch block (which runs after the transaction rollback
+      // releases the FOR UPDATE lock) from overwriting a successful concurrent processSession.
       await this.db
         .update(documentSessions)
         .set({
@@ -151,7 +153,12 @@ export class ProcessingService {
           errorMessage: err instanceof Error ? err.message : String(err),
           updatedAt: new Date(),
         })
-        .where(eq(documentSessions.id, sessionId));
+        .where(
+          and(
+            eq(documentSessions.id, sessionId),
+            sql`${documentSessions.status} != 'idle'`,
+          ),
+        );
       return;
     }
 
