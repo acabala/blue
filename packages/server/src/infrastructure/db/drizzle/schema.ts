@@ -1,4 +1,4 @@
-import { pgTable, uuid, varchar, text, bigint, jsonb, timestamp, uniqueIndex, index } from 'drizzle-orm/pg-core';
+import { pgTable, uuid, varchar, text, bigint, jsonb, timestamp, uniqueIndex, index, primaryKey } from 'drizzle-orm/pg-core';
 
 // 1. users
 export const users = pgTable('users', {
@@ -78,6 +78,7 @@ export const documentGroupTimelines = pgTable('document_group_timelines', {
   timelineId: uuid('timeline_id').notNull().references(() => timelines.id, { onDelete: 'cascade' }),
   channelName: varchar('channel_name', { length: 255 }).notNull(),
 }, (table) => [
+  primaryKey({ columns: [table.documentGroupId, table.timelineId] }),
   index('idx_dgt_group').on(table.documentGroupId),
-  index('idx_dgt_timeline').on(table.timelineId),
+  index('idx_dgt_timeline').on(table.timelineId, table.documentGroupId),
 ]);
