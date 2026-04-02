@@ -1,0 +1,16 @@
+{
+  "name": "blue-challenge",
+  "private": true,
+  "scripts": {
+    "dev": "pnpm -r --parallel dev",
+    "build": "pnpm -r build",
+    "test": "pnpm -r test",
+    "test:unit": "pnpm --filter @blue-challenge/server test:unit",
+    "test:integration": "pnpm --filter @blue-challenge/server test:integration",
+    "db:generate": "pnpm --filter @blue-challenge/server db:generate",
+    "db:migrate": "pnpm --filter @blue-challenge/server db:migrate"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
