@@ -48,7 +48,6 @@ export class TimelineService {
     if (!timeline || timeline.ownerId !== ownerId) return null;
     const entry = await this.timelineRepo.appendEntry(timelineId, entryData);
     // Fan-out to all sessions in document groups that contain this timeline.
-    // Production: replace with SQS FIFO message (MessageGroupId = sessionId).
     await this.processingService?.processSessionsForDocumentGroups(timelineId);
     return entry;
   }

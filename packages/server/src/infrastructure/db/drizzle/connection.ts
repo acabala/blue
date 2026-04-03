@@ -6,5 +6,5 @@ export function createDbConnection(url?: string) {
     connectionString: url || process.env.DATABASE_URL || 'postgresql://postgres:postgres@localhost:5432/blue_challenge',
   });
 
-  return drizzle(pool);
+  return { db: drizzle(pool), pool };
 }

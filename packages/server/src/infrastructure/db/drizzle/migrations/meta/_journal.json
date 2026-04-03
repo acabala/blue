@@ -6,21 +6,28 @@
       "idx": 0,
       "version": "7",
       "when": 1774901461161,
-      "tag": "0000_outstanding_fenris",
+      "tag": "0000_initial_schema",
       "breakpoints": true
     },
     {
       "idx": 1,
       "version": "7",
       "when": 1775128772056,
-      "tag": "0001_glamorous_santa_claus",
+      "tag": "0001_multi_timeline_support",
       "breakpoints": true
     },
     {
       "idx": 2,
       "version": "7",
       "when": 1775128990849,
-      "tag": "0002_burly_hercules",
+      "tag": "0002_dgt_primary_key",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1775200000000,
+      "tag": "0003_timeline_id_nullable",
       "breakpoints": true
     }
   ]

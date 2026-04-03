@@ -1,19 +1,7 @@
 import { useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { getAccounts, getActiveAccount, switchAccount, addAccount } from '../lib/auth.js';
-
-const API_BASE = '/api';
-
-async function createAccount(email: string, password: string) {
-  const res = await fetch(`${API_BASE}/auth/signup`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ email, password }),
-  });
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.error || 'Failed to create account');
-  return data as { token: string; user: { id: string; email: string } };
-}
+import { api } from '../lib/api.js';
 
 export default function Layout({ children }: { children: React.ReactNode }) {
   const { pathname } = useLocation();
@@ -38,7 +26,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
     setCreateError(null);
     setCreating(true);
     try {
-      const result = await createAccount(newEmail, newPassword);
+      const result = await api.auth.signup(newEmail, newPassword);
       addAccount({ id: result.user.id, email: result.user.email, token: result.token });
       setNewEmail('');
       setNewPassword('');

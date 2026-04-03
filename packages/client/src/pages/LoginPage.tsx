@@ -1,22 +1,7 @@
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { addAccount } from '../lib/auth.js';
-
-const API_BASE = '/api';
-
-async function authRequest(
-  path: string,
-  body: { email: string; password: string },
-): Promise<{ token: string; user: { id: string; email: string } }> {
-  const res = await fetch(`${API_BASE}${path}`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
-  });
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.error || 'Request failed');
-  return data;
-}
+import { api } from '../lib/api.js';
 
 export default function LoginPage() {
   const navigate = useNavigate();
@@ -31,8 +16,9 @@ export default function LoginPage() {
     setError(null);
     setLoading(true);
     try {
-      const path = mode === 'signin' ? '/auth/signin' : '/auth/signup';
-      const result = await authRequest(path, { email, password });
+      const result = await (mode === 'signin'
+        ? api.auth.signin(email, password)
+        : api.auth.signup(email, password));
       addAccount({ id: result.user.id, email: result.user.email, token: result.token });
       navigate('/');
     } catch (err) {

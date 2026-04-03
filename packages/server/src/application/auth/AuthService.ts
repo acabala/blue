@@ -1,15 +1,12 @@
 import bcrypt from 'bcrypt';
 import { SignJWT } from 'jose';
 import type { UserRepository } from '../../domain/user/UserRepository.js';
+import { JWT_SECRET } from '../../config.js';
 
 export interface AuthResult {
   token: string;
   user: { id: string; email: string };
 }
-
-const JWT_SECRET = new TextEncoder().encode(
-  process.env.JWT_SECRET ?? 'dev-secret-changeme',
-);
 
 export class AuthService {
   constructor(private userRepo: UserRepository) {}

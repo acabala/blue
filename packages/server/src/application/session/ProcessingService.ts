@@ -11,14 +11,16 @@ import {
 import type { SocketServer, SessionUpdatedPayload, SessionLogEntryPayload } from '../../infrastructure/websocket/SocketServer.js';
 
 /**
- * ProcessingService — guarantees deterministic multi-timeline document session processing.
+ * Processes pending timeline entries for a document session.
  *
- * Four pillars of determinism:
- * 1. CANONICAL ORDERING: entries merged across timelines, sorted by (created_at, timeline_id, sequence_number).
- * 2. PESSIMISTIC LOCKING: SELECT...FOR UPDATE on session row prevents concurrent processing.
- * 3. EPOCH CURSOR: processed_epochs JSONB map tracks last-processed seq per timeline.
- *    currentEpoch is a step counter (total entries processed). Both updated atomically.
- * 4. PURE FUNCTION: documentProcessor.processDocument(doc, event) is deterministic.
+ * Design decisions worth noting:
+ * - SELECT FOR UPDATE on the session row serialises concurrent calls — only one
+ *   worker processes a session at a time, the other waits then finds nothing pending.
+ * - All sessions in a document group read from ALL timelines and sort by
+ *   (created_at, timeline_id, sequence_number), so they always apply entries in the
+ *   same order and converge to identical state.
+ * - processed_epochs tracks the last-seen sequence number per timeline. On rollback
+ *   it stays unchanged, so the next call re-processes from the same point safely.
  */
 export class ProcessingService {
   constructor(
@@ -26,147 +28,115 @@ export class ProcessingService {
     private socketServer?: SocketServer,
   ) {}
 
+  setSocketServer(ss: SocketServer): void {
+    this.socketServer = ss;
+  }
+
   async processSession(sessionId: string): Promise<void> {
-    let documentGroupId: string | null = null;
-    let sessionUpdate: SessionUpdatedPayload | null = null;
-    const logEntries: SessionLogEntryPayload[] = [];
+    type WsPayload = {
+      documentGroupId: string;
+      sessionUpdate: SessionUpdatedPayload;
+      logEntries: SessionLogEntryPayload[];
+    };
+
+    let wsPayload: WsPayload | null = null;
 
     try {
-    await this.db.transaction(async (tx) => {
-      // PILLAR 2: Exclusive lock on session row
-      const sessionRows = await tx.execute(sql`
-        SELECT id, document_group_id, current_epoch, processed_epochs, current_state, lock_version, status, source_document
-        FROM document_sessions
-        WHERE id = ${sessionId}
-        FOR UPDATE
-      `);
-
-      const sessionRow = sessionRows.rows[0] as {
-        id: string;
-        document_group_id: string;
-        current_epoch: string;
-        processed_epochs: Record<string, number>;
-        current_state: Record<string, unknown>;
-        lock_version: string;
-        status: string;
-        source_document: string;
-      } | undefined;
-
-      if (!sessionRow || sessionRow.status === 'error') return;
-
-      documentGroupId = sessionRow.document_group_id;
-      const currentEpoch = Number(sessionRow.current_epoch);
-      const lockVersion = Number(sessionRow.lock_version);
-      const processedEpochs: Record<string, number> = sessionRow.processed_epochs ?? {};
-
-      // Get all timelines for this document group
-      const groupTimelineRows = await tx
-        .select({ timelineId: documentGroupTimelines.timelineId })
-        .from(documentGroupTimelines)
-        .where(eq(documentGroupTimelines.documentGroupId, sessionRow.document_group_id));
-
-      if (groupTimelineRows.length === 0) return;
-
-      // PILLAR 1: Fetch pending entries from each timeline, then merge and sort
-      const allPending: (typeof timelineEntries.$inferSelect)[] = [];
-      for (const { timelineId } of groupTimelineRows) {
-        const cursor = processedEpochs[timelineId] ?? 0;
-        const entries = await tx
+      wsPayload = await this.db.transaction(async (tx) => {
+        // FOR UPDATE serialises concurrent calls — the second caller blocks here until
+        // the first commits, then finds nothing pending and exits.
+        const [session] = await tx
           .select()
-          .from(timelineEntries)
-          .where(
-            and(
+          .from(documentSessions)
+          .where(eq(documentSessions.id, sessionId))
+          .for('update');
+        if (!session || session.status === 'error') return null;
+
+        const groupTimelines = await tx
+          .select({ timelineId: documentGroupTimelines.timelineId })
+          .from(documentGroupTimelines)
+          .where(eq(documentGroupTimelines.documentGroupId, session.documentGroupId));
+
+        if (groupTimelines.length === 0) return null;
+
+        const processedEpochs: Record<string, number> = (session.processedEpochs as Record<string, number>) ?? {};
+        const allPending: (typeof timelineEntries.$inferSelect)[] = [];
+
+        for (const { timelineId } of groupTimelines) {
+          const entries = await tx
+            .select()
+            .from(timelineEntries)
+            .where(and(
               eq(timelineEntries.timelineId, timelineId),
-              gt(timelineEntries.sequenceNumber, cursor),
-            ),
-          );
-        allPending.push(...entries);
-      }
+              gt(timelineEntries.sequenceNumber, processedEpochs[timelineId] ?? 0),
+            ));
+          allPending.push(...entries);
+        }
 
-      // Deterministic total order: (created_at ASC, timeline_id ASC, sequence_number ASC)
-      allPending.sort((a, b) => {
-        const tDiff = a.createdAt.getTime() - b.createdAt.getTime();
-        if (tDiff !== 0) return tDiff;
-        const idCmp = a.timelineId.localeCompare(b.timelineId);
-        if (idCmp !== 0) return idCmp;
-        return a.sequenceNumber - b.sequenceNumber;
-      });
+        if (allPending.length === 0) return null;
 
-      if (allPending.length === 0) return;
-
-      // PILLAR 4: Process each entry with the pure document processor
-      let currentDoc = deserializeNode(sessionRow.current_state);
-      let epoch = currentEpoch;
-      const updatedEpochs = { ...processedEpochs };
-
-      for (const entry of allPending) {
-        const stateBefore = serializeNode(currentDoc);
-        const entryNode = deserializeNode(entry.entryData as Record<string, unknown>);
-        const resolvedEntry = blue.resolve(entryNode);
-
-        const result = await documentProcessor.processDocument(currentDoc, resolvedEntry);
-
-        epoch += 1; // step counter
-        currentDoc = result.document;
-        updatedEpochs[entry.timelineId] = entry.sequenceNumber;
-
-        const stateAfter = serializeNode(currentDoc);
-        const triggeredEvents = result.triggeredEvents.map((e) => serializeNode(e));
-
-        await tx.insert(sessionProcessingLog).values({
-          sessionId,
-          epoch,
-          entryId: entry.id,
-          stateBefore,
-          stateAfter,
-          triggeredEvents,
+        // Deterministic total order: (created_at ASC, timeline_id ASC, sequence_number ASC)
+        allPending.sort((a, b) => {
+          const tDiff = a.createdAt.getTime() - b.createdAt.getTime();
+          if (tDiff !== 0) return tDiff;
+          const idCmp = a.timelineId.localeCompare(b.timelineId);
+          if (idCmp !== 0) return idCmp;
+          return a.sequenceNumber - b.sequenceNumber;
         });
 
-        logEntries.push({ sessionId, epoch, entryId: entry.id, stateBefore, stateAfter, triggeredEvents });
-      }
+        let currentDoc = deserializeNode(session.currentState as Record<string, unknown>);
+        let epoch = session.currentEpoch;
+        const updatedEpochs = { ...processedEpochs };
+        const logEntries: SessionLogEntryPayload[] = [];
 
-      const finalState = serializeNode(currentDoc);
+        for (const entry of allPending) {
+          const stateBefore = serializeNode(currentDoc);
+          const resolvedEntry = blue.resolve(deserializeNode(entry.entryData as Record<string, unknown>));
+          const result = await documentProcessor.processDocument(currentDoc, resolvedEntry);
 
-      // PILLAR 3: Advance epoch cursors and persist atomically
-      await tx
-        .update(documentSessions)
-        .set({
-          currentEpoch: epoch,
-          processedEpochs: updatedEpochs,
-          currentState: finalState,
-          lockVersion: lockVersion + 1,
-          status: 'idle',
-          updatedAt: new Date(),
-        })
-        .where(eq(documentSessions.id, sessionId));
+          epoch += 1;
+          currentDoc = result.document;
+          updatedEpochs[entry.timelineId] = Math.max(updatedEpochs[entry.timelineId] ?? 0, entry.sequenceNumber);
 
-      sessionUpdate = { sessionId, status: 'idle', step: epoch, currentState: finalState };
-    });
+          const stateAfter = serializeNode(currentDoc);
+          const triggeredEvents = result.triggeredEvents.map((e) => serializeNode(e));
+
+          await tx.insert(sessionProcessingLog).values({ sessionId, epoch, entryId: entry.id, stateBefore, stateAfter, triggeredEvents });
+          logEntries.push({ sessionId, epoch, entryId: entry.id, stateBefore, stateAfter, triggeredEvents });
+        }
+
+        const finalState = serializeNode(currentDoc);
+
+        // lockVersion guard: defense-in-depth against any concurrent update that slipped
+        // past the FOR UPDATE lock. If this update finds 0 rows, the log inserts above
+        // already violated the unique (sessionId, epoch) constraint — so this path is
+        // only reached if FOR UPDATE somehow failed to serialise, which should not happen.
+        await tx
+          .update(documentSessions)
+          .set({ currentEpoch: epoch, processedEpochs: updatedEpochs, currentState: finalState, lockVersion: session.lockVersion + 1, status: 'idle', updatedAt: new Date() })
+          .where(and(
+            eq(documentSessions.id, sessionId),
+            eq(documentSessions.lockVersion, session.lockVersion),
+          ));
+
+        return { documentGroupId: session.documentGroupId, sessionUpdate: { sessionId, status: 'idle', step: epoch, currentState: finalState }, logEntries };
+      });
     } catch (err) {
-      // Mark as error only if not already successfully committed to 'idle' by a concurrent call.
-      // Conditional update prevents the catch block (which runs after the transaction rollback
-      // releases the FOR UPDATE lock) from overwriting a successful concurrent processSession.
+      // Conditional update prevents overwriting a successful concurrent processSession:
+      // after our transaction rolls back, another call may have committed 'idle' before
+      // this catch block runs.
       await this.db
         .update(documentSessions)
-        .set({
-          status: 'error',
-          errorMessage: err instanceof Error ? err.message : String(err),
-          updatedAt: new Date(),
-        })
-        .where(
-          and(
-            eq(documentSessions.id, sessionId),
-            sql`${documentSessions.status} != 'idle'`,
-          ),
-        );
+        .set({ status: 'error', errorMessage: err instanceof Error ? err.message : String(err), updatedAt: new Date() })
+        .where(and(eq(documentSessions.id, sessionId), sql`${documentSessions.status} != 'idle'`));
       return;
     }
 
     // Emit after transaction commits — never on partial state
-    if (this.socketServer && documentGroupId && sessionUpdate) {
-      this.socketServer.emitSessionUpdated(documentGroupId, sessionUpdate);
-      for (const entry of logEntries) {
-        this.socketServer.emitSessionLogEntry(documentGroupId, entry);
+    if (wsPayload && this.socketServer) {
+      this.socketServer.emitSessionUpdated(wsPayload.documentGroupId, wsPayload.sessionUpdate);
+      for (const entry of wsPayload.logEntries) {
+        this.socketServer.emitSessionLogEntry(wsPayload.documentGroupId, entry);
       }
     }
   }
@@ -175,31 +145,22 @@ export class ProcessingService {
    * Trigger processing for all non-errored sessions in document groups
    * that contain the given timeline.
    * Called synchronously after a new timeline entry is written.
-   * Production: replace with SQS FIFO messages (MessageGroupId = sessionId).
    */
   async processSessionsForDocumentGroups(timelineId: string): Promise<void> {
-    const groupRows = await this.db
-      .selectDistinct({ documentGroupId: documentGroupTimelines.documentGroupId })
-      .from(documentGroupTimelines)
-      .where(eq(documentGroupTimelines.timelineId, timelineId));
+    const sessions = await this.db
+      .selectDistinct({ id: documentSessions.id })
+      .from(documentSessions)
+      .innerJoin(documentGroupTimelines, eq(documentGroupTimelines.documentGroupId, documentSessions.documentGroupId))
+      .where(and(
+        eq(documentGroupTimelines.timelineId, timelineId),
+        sql`${documentSessions.status} != 'error'`,
+      ));
 
-    for (const { documentGroupId } of groupRows) {
-      const sessions = await this.db
-        .select({ id: documentSessions.id })
-        .from(documentSessions)
-        .where(
-          and(
-            eq(documentSessions.documentGroupId, documentGroupId),
-            sql`${documentSessions.status} != 'error'`,
-          ),
-        );
-
-      for (const { id } of sessions) {
-        try {
-          await this.processSession(id);
-        } catch {
-          // One session failing must not block others in the same document group
-        }
+    for (const { id } of sessions) {
+      try {
+        await this.processSession(id);
+      } catch {
+        // one failing session must not block others in the same document group
       }
     }
   }

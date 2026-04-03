@@ -69,6 +69,13 @@ export interface ProcessingLogEntry {
   processedAt: string;
 }
 
+export const SESSION_STATUS_COLORS: Record<string, string> = {
+  initialized: 'bg-gray-100 text-gray-700',
+  processing: 'bg-yellow-100 text-yellow-700',
+  idle: 'bg-green-100 text-green-700',
+  error: 'bg-red-100 text-red-700',
+};
+
 export interface SessionDetail extends Session {
   processingLog: ProcessingLogEntry[];
 }
@@ -81,11 +88,25 @@ export interface StartSessionResult {
 // ── API calls ─────────────────────────────────────────────────────────────────
 
 export const api = {
+  auth: {
+    signup: (email: string, password: string) =>
+      apiFetch<{ token: string; user: { id: string; email: string } }>('/auth/signup', {
+        method: 'POST',
+        body: JSON.stringify({ email, password }),
+      }),
+    signin: (email: string, password: string) =>
+      apiFetch<{ token: string; user: { id: string; email: string } }>('/auth/signin', {
+        method: 'POST',
+        body: JSON.stringify({ email, password }),
+      }),
+  },
   timelines: {
     list: () => apiFetch<Timeline[]>('/timelines'),
     create: (name: string, description?: string) =>
       apiFetch<Timeline>('/timelines', { method: 'POST', body: JSON.stringify({ name, description }) }),
     get: (id: string) => apiFetch<Timeline>(`/timelines/${id}`),
+    update: (id: string, data: { name?: string; description?: string }) =>
+      apiFetch<Timeline>(`/timelines/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
     delete: (id: string) => apiFetch<void>(`/timelines/${id}`, { method: 'DELETE' }),
   },
   entries: {

@@ -1,15 +1,8 @@
 import { useParams, Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
-import { api } from '../lib/api.js';
+import { api, SESSION_STATUS_COLORS } from '../lib/api.js';
 import { getActiveAccount } from '../lib/auth.js';
 import { useSessionUpdates } from '../lib/socket.js';
-
-const STATUS_COLORS: Record<string, string> = {
-  initialized: 'bg-gray-100 text-gray-700',
-  processing: 'bg-yellow-100 text-yellow-700',
-  idle: 'bg-green-100 text-green-700',
-  error: 'bg-red-100 text-red-700',
-};
 
 export default function SessionGroupPage() {
   const { groupId } = useParams<{ groupId: string }>();
@@ -67,7 +60,7 @@ export default function SessionGroupPage() {
                 <p className="text-xs text-gray-400 font-mono">{session.ownerId.slice(0, 8)}…</p>
               </div>
               <div className="flex items-center gap-3">
-                <span className={`text-xs px-2 py-0.5 rounded font-medium ${STATUS_COLORS[session.status] ?? 'bg-gray-100 text-gray-700'}`}>
+                <span className={`text-xs px-2 py-0.5 rounded font-medium ${SESSION_STATUS_COLORS[session.status] ?? 'bg-gray-100 text-gray-700'}`}>
                   {session.status}
                 </span>
                 <span className="text-sm font-mono text-gray-700">step {session.currentEpoch}</span>

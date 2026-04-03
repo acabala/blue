@@ -54,21 +54,13 @@ export class PgTimelineRepository implements TimelineRepository {
     return result.length > 0;
   }
 
-  /**
-   * CRITICAL: Assigns gapless sequence_number atomically.
-   * Wraps in an explicit transaction so the FOR UPDATE lock is held while we
-   * compute MAX(sequence_number) + 1 in a separate read — ensuring the snapshot
-   * used for the MAX is taken AFTER the lock is acquired (READ COMMITTED
-   * re-reads within the same transaction see all committed data). A single-
-   * statement CTE would take its snapshot before acquiring the lock, causing
-   * duplicate seq numbers under concurrent writes.
-   */
+  // Uses an explicit transaction: lock the timeline row first, THEN read MAX(sequence_number).
+  // A single CTE would snapshot before acquiring the lock, causing duplicate seq numbers
+  // when two writes race. The separate read inside the same tx sees post-lock committed data.
   async appendEntry(timelineId: string, entryData: Record<string, unknown>): Promise<TimelineEntry> {
     const result = await this.db.transaction(async (tx) => {
-      // Lock the timeline row to serialize concurrent appends
       await tx.execute(sql`SELECT id FROM timelines WHERE id = ${timelineId} FOR UPDATE`);
 
-      // Now compute the next sequence number against the post-lock snapshot
       const seqResult = await tx.execute(sql`
         SELECT COALESCE(MAX(sequence_number), 0) + 1 AS next_seq
         FROM timeline_entries

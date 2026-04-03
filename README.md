@@ -1,6 +1,6 @@
 # Blue Challenge
 
-A minimal MyOS-like service demonstrating **deterministic Document Session processing** — given the same Blue Document and the same sequence of Timeline Entries, every session always converges to the same final state.
+A minimal MyOS-like service demonstrating **deterministic multi-timeline Document Session processing** — given the same Blue Document and the same set of Timeline Entries, every session in a document group always converges to the same final state, regardless of which user wrote the entries or when.
 
 ## Quick Start
 
@@ -29,57 +29,80 @@ cd packages/client && pnpm dev
 # Unit tests (fast, no DB)
 cd packages/server && pnpm test:unit
 
-# Integration tests (spins up a real PostgreSQL via Testcontainers — requires Docker)
+# Integration tests (real PostgreSQL via Testcontainers — requires Docker)
 cd packages/server && pnpm test:integration
 ```
 
 ## How It Works
 
-See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for a full description of the system design, data model, and the four-pillar determinism guarantee.
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full design.
 
 ### The short version
 
-1. **Timeline entries** get a gapless `sequence_number` via `MAX+1` inside a serialised transaction — so all sessions agree on event order.
-2. **`SELECT … FOR UPDATE`** on the session row prevents two workers from processing the same session concurrently.
-3. **Epoch cursor** (`current_epoch`) tracks the last processed entry. If a transaction rolls back, the epoch stays unchanged — the next call re-processes from the same point and reaches the same state.
-4. **`documentProcessor.processDocument(doc, event)`** is a pure function — same inputs always produce the same output.
+A **Blue Document** declares one or more `MyOS/MyOS Timeline Channel` contracts. Starting a session creates one `document_session` per channel. All sessions in the group read from **all timelines** referenced by the document and apply entries in a deterministic order — so they always converge to identical state.
+
+Four things make this deterministic:
+
+1. **Canonical ordering** — entries are merged across timelines and sorted by `(created_at, timeline_id, sequence_number)`. Every session uses the same sort, so they process the same events in the same order.
+2. **Pessimistic locking** — `SELECT … FOR UPDATE` on the session row means only one worker processes a session at a time.
+3. **Per-timeline epoch cursor** — `processed_epochs` is a JSONB map of `{ timelineId: lastProcessedSeqNum }`. Updated atomically with the new state. On rollback it stays unchanged, so a retry re-processes from the same point.
+4. **Pure function** — `documentProcessor.processDocument(doc, event)` is deterministic. Same inputs always produce the same output.
 
 ## API
 
-```
-GET    /api/timelines                   List timelines
-POST   /api/timelines                   Create timeline
-GET    /api/timelines/:id               Get timeline
-GET    /api/timelines/:id/entries       List entries
-POST   /api/timelines/:id/entries       Add entry  { entryYaml: string }
+All endpoints except `/api/auth/*` require `Authorization: Bearer <token>`.
 
-POST   /api/sessions/start              Start sessions  { documentYaml: string }
-GET    /api/sessions/:id                Session + processing history
-GET    /api/sessions/group/:gid         All sessions for a document group
+```
+POST   /api/auth/signup                 Create account       { email, password }
+POST   /api/auth/signin                 Sign in              { email, password }
+
+GET    /api/timelines                   List your timelines
+POST   /api/timelines                   Create timeline      { name, description? }
+GET    /api/timelines/:id               Get timeline
+PUT    /api/timelines/:id               Update timeline      { name?, description? }
+DELETE /api/timelines/:id               Delete timeline (transitions all linked sessions to error)
+GET    /api/timelines/:id/entries       List entries
+POST   /api/timelines/:id/entries       Add entry            { entryYaml: string }
+
+POST   /api/sessions/start              Start sessions       { documentYaml: string }
+GET    /api/sessions/:id                Session + processing log
+GET    /api/sessions/group/:groupId     All sessions for a document group
 POST   /api/sessions/:id/process        Manual catch-up trigger
 ```
 
-All requests use the header `X-User-Id: <uuid>` to identify the caller. The server defaults to a fixed dev user (`00000000-0000-0000-0000-000000000001`) if the header is omitted.
+## Example: multi-user document
+
+Create one timeline per user, then start a shared session referencing both:
+
+```yaml
+type: MyOS/Document Session Bootstrap
+contracts:
+  aliceFeed:
+    type: MyOS/MyOS Timeline Channel
+    timelineId: "<alice-timeline-id>"
+  bobFeed:
+    type: MyOS/MyOS Timeline Channel
+    timelineId: "<bob-timeline-id>"
+```
+
+This creates two sessions — one per channel. When either Alice or Bob appends an entry to their timeline, **both sessions advance** and converge to identical state. The UI shows a convergence indicator when all sessions in the group reach the same step.
+
+## Real-time Updates
+
+The server emits WebSocket events via socket.io after each processing batch commits:
+
+- `session:updated` — new status and current state
+- `session:log-entry` — each processed entry with state before/after
+
+The frontend subscribes per document group and patches the TanStack Query cache directly — no polling.
 
 ## Project Structure
 
 ```
 packages/
-  server/   Express + Drizzle ORM + PostgreSQL (Pragmatic DDD)
+  server/   Express + Drizzle ORM + PostgreSQL
   client/   React + Vite + TanStack Query + Tailwind
   shared/   Zod schemas shared between server and client
 docs/
   ARCHITECTURE.md
 ```
-
-## Example Document YAML
-
-```yaml
-type: MyOS/Document Session Bootstrap
-contracts:
-  ownerChannel:
-    type: MyOS/MyOS Timeline Channel
-    timelineId: "<your-timeline-uuid>"
-```
-
-Create timelines first (via the UI or API), then paste their IDs into the document. Starting a session creates one session per channel and begins processing timeline entries automatically.

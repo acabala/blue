@@ -12,9 +12,8 @@ import { AuthService } from '../../application/auth/AuthService.js';
 import { createTimelineRoutes } from './routes/timeline.routes.js';
 import { createSessionRoutes } from './routes/session.routes.js';
 import { createAuthRoutes } from './routes/auth.routes.js';
-import type { SocketServer } from '../websocket/SocketServer.js';
 
-export function createApp(db: NodePgDatabase, socketServer?: SocketServer): Express {
+export function createApp(db: NodePgDatabase): { app: Express; processingService: ProcessingService } {
   const app = express();
 
   app.use(cors());
@@ -24,7 +23,7 @@ export function createApp(db: NodePgDatabase, socketServer?: SocketServer): Expr
   const sessionRepo = new PgSessionRepository(db);
   const userRepo = new PgUserRepository(db);
 
-  const processingService = new ProcessingService(db, socketServer);
+  const processingService = new ProcessingService(db);
   const timelineService = new TimelineService(timelineRepo, processingService, sessionRepo);
   const sessionService = new SessionService(sessionRepo, timelineRepo);
   const authService = new AuthService(userRepo);
@@ -36,5 +35,5 @@ export function createApp(db: NodePgDatabase, socketServer?: SocketServer): Expr
 
   app.use(errorHandler);
 
-  return app;
+  return { app, processingService };
 }

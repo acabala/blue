@@ -1,6 +1,5 @@
 import { pgTable, uuid, varchar, text, bigint, jsonb, timestamp, uniqueIndex, index, primaryKey } from 'drizzle-orm/pg-core';
 
-// 1. users
 export const users = pgTable('users', {
   id: uuid('id').defaultRandom().primaryKey(),
   email: varchar('email', { length: 255 }).notNull().unique(),
@@ -8,7 +7,7 @@ export const users = pgTable('users', {
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 });
 
-// 2. timelines - append-only event streams owned by a user
+// append-only event stream owned by a user
 export const timelines = pgTable('timelines', {
   id: uuid('id').defaultRandom().primaryKey(),
   ownerId: uuid('owner_id').notNull().references(() => users.id),
@@ -20,8 +19,7 @@ export const timelines = pgTable('timelines', {
   index('idx_timelines_owner').on(table.ownerId),
 ]);
 
-// 3. timeline_entries - events written into timeline (append-only)
-// sequence_number is per-timeline monotonic, assigned via MAX+1 in serialized tx
+// sequence_number is per-timeline, assigned via MAX+1 inside a serialised transaction
 export const timelineEntries = pgTable('timeline_entries', {
   id: uuid('id').defaultRandom().primaryKey(),
   timelineId: uuid('timeline_id').notNull().references(() => timelines.id),
@@ -34,8 +32,7 @@ export const timelineEntries = pgTable('timeline_entries', {
   index('idx_entries_timeline_seq').on(table.timelineId, table.sequenceNumber),
 ]);
 
-// 4. document_sessions - Blue Document being processed
-// One session per channel in the document. Keyed by sessionId, owned by timeline owner.
+// one session per channel in the document; owned by the timeline owner
 export const documentSessions = pgTable('document_sessions', {
   id: uuid('id').defaultRandom().primaryKey(),
   documentGroupId: varchar('document_group_id', { length: 128 }).notNull(),
@@ -57,7 +54,7 @@ export const documentSessions = pgTable('document_sessions', {
   index('idx_sessions_status').on(table.status),
 ]);
 
-// 5. session_processing_log - audit trail of every state transition
+// audit trail: one row per entry processed, recording state before and after
 export const sessionProcessingLog = pgTable('session_processing_log', {
   id: uuid('id').defaultRandom().primaryKey(),
   sessionId: uuid('session_id').notNull().references(() => documentSessions.id),
@@ -72,7 +69,7 @@ export const sessionProcessingLog = pgTable('session_processing_log', {
   index('idx_processing_log_session').on(table.sessionId, table.epoch),
 ]);
 
-// 6. document_group_timelines — all timelines referenced by a document group
+// maps a document group to all timelines it references (used for fan-out routing)
 export const documentGroupTimelines = pgTable('document_group_timelines', {
   documentGroupId: varchar('document_group_id', { length: 128 }).notNull(),
   timelineId: uuid('timeline_id').notNull().references(() => timelines.id, { onDelete: 'cascade' }),

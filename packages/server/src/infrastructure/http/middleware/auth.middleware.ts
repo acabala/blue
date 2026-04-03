@@ -1,5 +1,6 @@
 import type { Request, Response, NextFunction } from 'express';
 import { jwtVerify } from 'jose';
+import { JWT_SECRET } from '../../../config.js';
 
 export interface AuthenticatedRequest extends Request {
   userId: string;
@@ -8,10 +9,6 @@ export interface AuthenticatedRequest extends Request {
 export function getAuthUserId(req: Request): string {
   return (req as AuthenticatedRequest).userId;
 }
-
-const JWT_SECRET = new TextEncoder().encode(
-  process.env.JWT_SECRET ?? 'dev-secret-changeme',
-);
 
 export async function authMiddleware(
   req: Request,
