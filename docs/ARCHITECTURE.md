@@ -190,6 +190,104 @@ POST /timelines/:id/entries { entryYaml }
 
 ---
 
+## Multi-User Session Flow
+
+```mermaid
+sequenceDiagram
+    participant Alice
+    participant API
+    participant DB as PostgreSQL
+    participant ProcA as processSession(A)
+    participant ProcB as processSession(B)
+    participant Bob
+
+    Note over Alice,Bob: 1. Start sessions from shared document
+
+    Alice->>API: POST /sessions/start { channelA: T1, channelB: T2 }
+    API->>DB: Verify T1, T2 exist
+    API->>DB: documentProcessor.initializeDocument() → epoch 0
+    API->>DB: INSERT document_group_timelines (T1, T2)
+    API->>DB: INSERT session A (owner: Alice, channel: T1)
+    API->>DB: INSERT session B (owner: Bob, channel: T2)
+
+    Note over Alice,Bob: 2. Alice writes an entry to her timeline
+
+    Alice->>API: POST /timelines/T1/entries { entryYaml }
+    API->>DB: SELECT T1 FOR UPDATE
+    API->>DB: INSERT entry (seq=1)
+    API->>DB: Find sessions in groups containing T1 → [A, B]
+
+    par Process session A
+        API->>ProcA: processSession(A)
+        ProcA->>DB: SELECT session A FOR UPDATE
+        ProcA->>DB: SELECT entries WHERE seq > 0 (from T1, T2)
+        ProcA->>DB: Sort by (created_at, timeline_id, seq)
+        ProcA->>DB: processDocument(state, entry) → new state
+        ProcA->>DB: INSERT processing_log (epoch=1)
+        ProcA->>DB: UPDATE session A (epoch=1, cursor={T1:1})
+        ProcA->>DB: COMMIT
+    and Process session B
+        API->>ProcB: processSession(B)
+        ProcB->>DB: SELECT session B FOR UPDATE
+        ProcB->>DB: SELECT entries WHERE seq > 0 (from T1, T2)
+        ProcB->>DB: processDocument(state, entry) → new state
+        ProcB->>DB: INSERT processing_log (epoch=1)
+        ProcB->>DB: UPDATE session B (epoch=1, cursor={T1:1})
+        ProcB->>DB: COMMIT
+    end
+
+    Note over Alice,Bob: Both sessions at epoch 1, identical state ✓
+
+    Note over Alice,Bob: 3. Bob writes an entry concurrently
+
+    Bob->>API: POST /timelines/T2/entries { entryYaml }
+    API->>DB: SELECT T2 FOR UPDATE
+    API->>DB: INSERT entry (seq=1)
+    API->>DB: Find sessions → [A, B], trigger processing
+
+    Note over ProcA,ProcB: Each session picks up the new T2 entry,<br/>merges with existing T1 entries via canonical sort,<br/>processes only entries past its per-timeline cursor,<br/>and converges to the same final state.
+```
+
+---
+
+## Rejected Alternatives
+
+### Why not event sourcing?
+
+Event sourcing stores every state change as an immutable event and reconstructs current state by replaying the full log. The Blue Document processor already provides `f(state, entry) → state` — combining this with event sourcing would mean two layers of event replay with no clear benefit. The processing log already serves as an immutable audit trail and the epoch cursor provides replay safety. Full event sourcing would add complexity (snapshots, compaction, projection rebuilds) without solving a problem we actually have.
+
+### Why not CQRS?
+
+Command Query Responsibility Segregation separates write and read models. Our system has one write path (append entry → process sessions) and one read path (get session state + log). The read and write shapes are nearly identical — the session row *is* the read model. CQRS would require maintaining a separate read projection, adding eventual consistency concerns and operational overhead for a domain that doesn't have different read/write scaling characteristics.
+
+### Why not optimistic concurrency with retry?
+
+Optimistic concurrency (read version → process → write if version unchanged → retry on conflict) avoids holding locks during processing. We considered this but rejected it because:
+
+1. **Wasted work on retry**: if the document processor is slow, a conflicting commit means re-reading state, re-fetching entries, and re-processing — all thrown away. With pessimistic locking, the second caller waits briefly, then finds nothing pending and exits immediately. No wasted computation.
+2. **Retry storms**: under high contention (many entries arriving for the same session), optimistic retries can cascade — each retry re-processes an ever-growing batch while new entries keep arriving. Pessimistic locking is self-regulating: contention means waiting, not retrying.
+3. **Simpler correctness reasoning**: with `FOR UPDATE`, the invariant is straightforward — at most one transaction modifies a session at any time. With optimistic retries, correctness depends on the retry logic being exactly right (max retries, backoff, idempotency of side effects).
+
+### Why PostgreSQL `created_at` as primary ordering key?
+
+Timeline entries from different timelines need a total order. The options considered:
+
+| Approach | Pros | Cons |
+|---|---|---|
+| **Client timestamp** | Reflects user's perceived time | Untrustworthy — clock skew, manipulation, timezone issues. Two clients can disagree by seconds or more |
+| **PostgreSQL `now()` at insert** | Consistent within a single PG instance, monotonic within a transaction, microsecond precision | Not monotonic across PG nodes in a cluster |
+| **Global sequence (single counter)** | Perfect total order | Serialisation bottleneck — every entry across all timelines must go through one counter |
+
+We chose **PostgreSQL `now()`** with `(created_at, timeline_id, sequence_number)` as the composite sort key. The rationale:
+
+- **Single-node consistency**: with one PostgreSQL instance, `now()` is monotonically non-decreasing within a session. Two concurrent transactions can see the same `now()` value, but the `timeline_id` UUID and `sequence_number` tiebreakers make the composite key a strict total order.
+- **No contention**: unlike a global sequence, each timeline's `sequence_number` is independent. `created_at` provides cross-timeline ordering without any shared counter.
+- **Microsecond precision is sufficient**: at our scale, entries arriving within the same microsecond are rare. When they do, the tiebreakers produce a deterministic (if arbitrary) order — and since all sessions use the same sort, they still converge.
+
+**When this breaks**: in a multi-node PostgreSQL setup (e.g., logical replication), `now()` on node A and node B can diverge. At that point, you'd need either (a) a centralized timestamp service, (b) a hybrid logical clock, or (c) routing all writes for a document group to the same node. This is documented as a known limitation of the single-node architecture.
+
+---
+
 ## Trade-offs
 
 ### Synchronous processing vs. message queue

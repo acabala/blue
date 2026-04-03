@@ -268,7 +268,89 @@ describe('Deterministic Document Session Processing', () => {
     expect(logEpochs).toEqual([0, 1, 2, 3]);
   });
 
-  // ── 7. Session isolation: different timelines don't interfere ─────────────
+  // ── 7. Race condition: concurrent addEntry through full service stack ─────
+
+  it('concurrent addEntry calls through full service stack produce correct state (no double-apply, no lost entries)', async () => {
+    const { timelineService, sessionService } = buildServices();
+    const timelineId = await createTimeline('Race Timeline');
+    const yaml = makeDocumentYaml({ ownerChannel: timelineId });
+
+    const { sessions } = await sessionService.startSessions(yaml);
+    const sessionId = sessions[0].id;
+
+    // Fire 10 addEntry calls concurrently through the full stack.
+    // Each call: appendEntry (locked MAX+1) → processSessionsForDocumentGroups.
+    // This exercises the real race path: multiple HTTP requests arriving simultaneously,
+    // each trying to append an entry and then trigger processing for the same session.
+    const CONCURRENT_COUNT = 10;
+    await Promise.all(
+      Array.from({ length: CONCURRENT_COUNT }, (_, i) =>
+        timelineService.addEntry(
+          timelineId,
+          TEST_USER_ID,
+          serializeNode(blue.yamlToNode(makeEntryYaml(`race-${i}`))),
+        ),
+      ),
+    );
+
+    const session = await sessionService.getSessionWithHistory(sessionId);
+
+    // All 10 entries must be processed exactly once
+    expect(session!.currentEpoch).toBe(CONCURRENT_COUNT);
+    expect(session!.status).toBe('idle');
+
+    // Processing log: epoch 0 (init) + 10 entries = 11 rows, no duplicates
+    expect(session!.processingLog).toHaveLength(CONCURRENT_COUNT + 1);
+    const logEpochs = session!.processingLog.map((e) => e.epoch);
+    expect(logEpochs).toEqual(Array.from({ length: CONCURRENT_COUNT + 1 }, (_, i) => i));
+  });
+
+  // ── 8. Race condition: multi-session concurrent processing convergence ────
+
+  it('multiple sessions under concurrent load all converge to identical state', async () => {
+    const { timelineService, sessionService } = buildServices();
+    const timelineId = await createTimeline('Multi-Session Race Timeline');
+    const yaml = makeDocumentYaml({ ownerChannel: timelineId });
+
+    // Start 3 independent session groups from the same document
+    const resultA = await sessionService.startSessions(yaml);
+    const resultB = await sessionService.startSessions(yaml);
+    const resultC = await sessionService.startSessions(yaml);
+
+    const sessionIds = [
+      resultA.sessions[0].id,
+      resultB.sessions[0].id,
+      resultC.sessions[0].id,
+    ];
+
+    // Fire 8 concurrent entries — all 3 sessions must process all of them
+    const ENTRY_COUNT = 8;
+    await Promise.all(
+      Array.from({ length: ENTRY_COUNT }, (_, i) =>
+        timelineService.addEntry(
+          timelineId,
+          TEST_USER_ID,
+          serializeNode(blue.yamlToNode(makeEntryYaml(`convergence-race-${i}`))),
+        ),
+      ),
+    );
+
+    const details = await Promise.all(
+      sessionIds.map((id) => sessionService.getSessionWithHistory(id)),
+    );
+
+    // All 3 sessions at same epoch with same state
+    for (const d of details) {
+      expect(d!.currentEpoch).toBe(ENTRY_COUNT);
+      expect(d!.status).toBe('idle');
+    }
+
+    // Core guarantee: all 3 converge to identical final state
+    expect(details[0]!.currentState).toEqual(details[1]!.currentState);
+    expect(details[1]!.currentState).toEqual(details[2]!.currentState);
+  });
+
+  // ── 9. Session isolation: different timelines don't interfere ──────────────
 
   it('sessions on different timelines process independently', async () => {
     const { timelineService, sessionService } = buildServices();
